@@ -1324,31 +1324,64 @@ window.__ModuleLoader__.load({
         // The Memory Spaces workbench renders whatever registered under
         // `mnemon.source.page` for a running source type, so an extra page
         // appears as an extra tab beside the store's own.
+        //
+        // `dsh-mnemon/client` is declared in `dsh.client.external` so the Host
+        // orders that module before this one: only `external` takes part in the
+        // module-graph sort, while `dsh.client.inject` is matched verbatim
+        // against bare row ids and never orders anything. Ordering alone is
+        // still not something to bet the entry on — the require below runs
+        // while this entry is being created, and a throw there takes the whole
+        // entry down (a current Host reports that as "this page's plugin did
+        // not finish syncing"). So a miss asks the loader to arrive the module
+        // and installs the tab whenever it turns up.
         ctx.effect(() => {
-          const mnemonClient = require('dsh-mnemon/client')
-          if (mnemonClient == null || typeof mnemonClient.installMemorySourceUI !== 'function') {
+          let disposed = false
+          let disposePage = () => {}
+
+          const install = (mnemonClient) => {
             // dsh-mnemon is absent or older: stay silent rather than break the
             // plugin host. The Host half still runs and can be driven by API.
-            return () => {}
+            if (disposed) return
+            if (mnemonClient == null || typeof mnemonClient.installMemorySourceUI !== 'function') return
+            const dispose = mnemonClient.installMemorySourceUI(ctx, {
+              sourceTypeId: SOURCE_TYPE_ID,
+              pages: [{
+                id: PAGE_ID,
+                order: 750,
+                label: () => t('tabLabel'),
+                navigation: {
+                  stickyHeader: false,
+                  group: 'tools',
+                  // The workbench renders a tab only for entries whose navigation
+                  // is primary, so this must stay true or the page exists without
+                  // a way to reach it.
+                  primary: true,
+                  glyph: '⇅',
+                },
+                component: (pageProps) => h(MnemonSyncPage, { ...pageProps, t }),
+              }],
+            })
+            disposePage = typeof dispose === 'function' ? dispose : () => {}
           }
-          return mnemonClient.installMemorySourceUI(ctx, {
-            sourceTypeId: SOURCE_TYPE_ID,
-            pages: [{
-              id: PAGE_ID,
-              order: 750,
-              label: () => t('tabLabel'),
-              navigation: {
-                stickyHeader: false,
-                group: 'tools',
-                // The workbench renders a tab only for entries whose navigation
-                // is primary, so this must stay true or the page exists without
-                // a way to reach it.
-                primary: true,
-                glyph: '⇅',
-              },
-              component: (pageProps) => h(MnemonSyncPage, { ...pageProps, t }),
-            }],
-          })
+
+          let loaded
+          try {
+            loaded = require('dsh-mnemon/client')
+          } catch {
+            loaded = undefined
+          }
+          if (loaded !== undefined) install(loaded)
+          else if (typeof require.async === 'function') {
+            Promise.resolve()
+              .then(() => require.async('dsh-mnemon/client'))
+              .then(install)
+              .catch(() => {})
+          }
+
+          return () => {
+            disposed = true
+            disposePage()
+          }
         }, 'mnemon-sync: memory source page')
       },
     }

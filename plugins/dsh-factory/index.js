@@ -63,11 +63,42 @@ export {
 } from './github-api.js'
 
 /** Which build of this module is loaded. Bump on every host-side change. */
-export const BUILD = 'factory-2026-11-20.60'
+export const BUILD = 'factory-2026-12-13.1'
 
 export const name = 'dsh-factory'
 
 export const inject = ['webServer', 'connection']
+
+/**
+ * The HTTP status the host's connection service assigns this request, or
+ * `undefined` when the request is admitted.
+ *
+ * `admit(request)` is the primitive: it answers the admitted Peer or a
+ * rejection status (401 unauthenticated, 403 untrusted authority, 503
+ * authentication unavailable). 0.2-era hosts exposed `requestRejection()` —
+ * the same answer unwrapped to a bare status — and current hosts removed it,
+ * so preferring `admit` serves both. A guard that only knew the wrapper (or
+ * the older `authorizeIndex` index-page authenticator) rejected every request
+ * on a current host with an empty-bodied 401.
+ *
+ * A missing connection service rejects: an absent guard is not a reason to
+ * open the route.
+ */
+export function connectionRejection(connection, req) {
+  if (connection === undefined || connection === null) return 401
+  if (typeof connection.admit === 'function') {
+    const admission = connection.admit({
+      headers: req.headers,
+      method: req.method,
+      url: req.url,
+      socket: req.socket,
+    })
+    if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
+    return typeof admission?.rejection === 'number' ? admission.rejection : 401
+  }
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
+  return 401
+}
 
 /**
  * Where the SQLite database lives. `config.dataDir` wins, else
@@ -240,21 +271,9 @@ export function apply(ctx, config = {}) {
   // read and write project/card state, so an unauthenticated local request must
   // never reach them. Mirrors dsh-mnemon-sync's guard: a missing guard rejects.
   const rejected = (req, res) => {
-    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
-    if (connection === undefined || connection === null) {
-      sendJson(res, 401, { error: 'unauthorized: no connection service' })
-      return true
-    }
-    if (typeof connection.requestRejection === 'function') {
-      const rejection = connection.requestRejection(req)
-      if (rejection === undefined) return false
-      sendJson(res, rejection, { error: 'request rejected by host policy' })
-      return true
-    }
-    if (typeof connection.authorizeIndex === 'function') {
-      return connection.authorizeIndex(req, res) === false
-    }
-    sendJson(res, 401, { error: 'unauthorized' })
+    const status = connectionRejection(typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
+    if (status === undefined) return false
+    sendJson(res, status, { error: 'request rejected by host policy' })
     return true
   }
 

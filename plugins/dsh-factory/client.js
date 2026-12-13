@@ -2882,7 +2882,7 @@ window.__ModuleLoader__.load({
         '@keyframes df-spin{to{transform:rotate(360deg)}}',
         '[data-dsh-factory-p4][data-view="tabs"] .df-rail{display:none}',
         '[data-dsh-factory-p4] .df-tabs{display:none}',
-        '[data-dsh-factory-p4][data-view="tabs"] .df-tabs{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;position:sticky;top:56px;z-index:29;background:var(--dsw-alias-bg,#fff);min-height:44px;padding:2px 0 6px;scrollbar-width:thin}',
+        '[data-dsh-factory-p4][data-view="tabs"] .df-tabs{display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;position:sticky;top:56px;z-index:29;background:var(--dsw-alias-bg,#fff);min-height:30px;padding:2px 0 6px;scrollbar-width:thin}',
         // Toast feedback: success/failure are distinguishable and auto-dismissed.
         '[data-dsh-factory-p4] .df-toast{position:fixed;right:20px;bottom:20px;z-index:70;max-width:min(360px,calc(100vw - 32px));background:#20272f;color:#fff;border-radius:9px;padding:11px 15px;font-size:12.5px;line-height:1.5;white-space:pre-line;box-shadow:0 12px 34px rgba(0,0,0,.25);pointer-events:none;animation:df-toast-in .2s ease-out}',
         '[data-dsh-factory-p4] .df-toast[data-kind="ok"]{background:#166b4b}',

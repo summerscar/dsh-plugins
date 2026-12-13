@@ -961,13 +961,14 @@ test('the pool endpoints sit behind the one auth gate', () => {
   assert.match(host, /const rejected = \(req, res\) => \{/, 'the gate builder moved; re-anchor this nail')
   const gate = /const rejected = \(req, res\) => \{[\s\S]{0,1200}?\n  \}/.exec(host)
   assert.ok(gate !== null, 'the gate body moved; re-anchor this nail')
-  assert.match(gate[0], /connection === undefined \|\| connection === null[\s\S]{0,120}?401/,
-    'a missing connection service must answer 401')
-  assert.match(gate[0], /requestRejection/, 'the current Host contract must be used')
-  assert.match(gate[0], /authorizeIndex/, 'older Hosts exposing only authorizeIndex must still work')
-  // Two distinct 401 exits: the missing service, and the neither-hook fallthrough.
-  assert.equal((gate[0].match(/res\.statusCode = 401/g) ?? []).length, 2,
-    'both "no Host service" and "no usable hook" must answer 401')
+  // The decision itself moved into `connectionRejection`, which knows both Host
+  // generations: `admit()` (current) and `requestRejection()` (0.2-era). The
+  // behaviour — fail closed, 401/403/503 passthrough — is covered by
+  // host-compat.test.mjs; this nail only keeps the gate delegating to it
+  // instead of re-growing a second, host-version-specific copy.
+  assert.match(gate[0], /connectionRejection\(/, 'the gate must delegate to the shared admission helper')
+  assert.ok(!/requestRejection|authorizeIndex/.test(gate[0]),
+    'the gate re-grew a host-version-specific hook; keep it in connectionRejection')
   for (const route of [
     "sub === '/accounts' && method === 'GET'",
     "sub === '/accounts' && method === 'POST'",

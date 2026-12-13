@@ -110,6 +110,37 @@ const EMPTY_CREDITS_VIEW = Object.freeze({
 export const inject = ['llm']
 
 /**
+ * The HTTP status the Host's connection service assigns this request, or
+ * `undefined` when the request is admitted.
+ *
+ * `admit(request)` is the primitive: it answers the admitted Peer or a
+ * rejection status (401 unauthenticated, 403 untrusted authority, 503
+ * authentication unavailable). 0.2-era Hosts exposed `requestRejection()` —
+ * the same answer unwrapped to a bare status — and current Hosts removed it,
+ * so preferring `admit` serves both. A guard that only knew the wrapper (or
+ * the older `authorizeIndex` index-page authenticator) rejected every request
+ * on a current Host with an empty-bodied 401.
+ *
+ * A missing connection service rejects: an absent guard is not a reason to
+ * open the route.
+ */
+export function connectionRejection(connection, req) {
+  if (connection === undefined || connection === null) return 401
+  if (typeof connection.admit === 'function') {
+    const admission = connection.admit({
+      headers: req.headers,
+      method: req.method,
+      url: req.url,
+      socket: req.socket,
+    })
+    if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
+    return typeof admission?.rejection === 'number' ? admission.rejection : 401
+  }
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
+  return 401
+}
+
+/**
  * Read a JSON file, or the fallback. Never throws: a missing or corrupt state
  * file must degrade to defaults rather than stop the plugin.
  * @param {string} file
@@ -1324,32 +1355,14 @@ export function apply(ctx, patchConfig = {}) {
    * Admit only requests the Host's connection service vouches for.
    *
    * These routes read credentials, rotate the model key and move settings, so
-   * an unauthenticated local request must never reach them. Follow the current
-   * `requestRejection(req)` contract (undefined = admit, or an HTTP status);
-   * older Hosts exposing only `authorizeIndex` still work. If neither is
-   * available, reject rather than falling back to Host/Origin or loopback
-   * checks: a missing guard is not a reason to open the route.
+   * an unauthenticated local request must never reach them. The status comes
+   * from `connectionRejection`; a missing guard is not a reason to open the
+   * route, so an unavailable service rejects.
    */
   const rejected = (req, res) => {
-    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
-    if (connection === undefined || connection === null) {
-      res.statusCode = 401
-      res.end()
-      return true
-    }
-    if (typeof connection.requestRejection === 'function') {
-      const rejection = connection.requestRejection(req)
-      if (rejection === undefined) return false
-      res.statusCode = rejection
-      res.end()
-      return true
-    }
-    if (typeof connection.authorizeIndex === 'function') {
-      // `authorizeIndex` answers the response itself when it rejects; its
-      // boolean says which way it went.
-      return connection.authorizeIndex(req, res) === false
-    }
-    res.statusCode = 401
+    const status = connectionRejection(typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
+    if (status === undefined) return false
+    res.statusCode = status
     res.end()
     return true
   }

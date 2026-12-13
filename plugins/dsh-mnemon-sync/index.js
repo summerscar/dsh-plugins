@@ -55,13 +55,50 @@ const ARCHIVE_PREFIX = 'mnemon-sync-'
  * Read it from `GET /api/mnemon-sync/status` (`build`), or grep the response
  * before trusting any conclusion about whether a change took effect.
  */
-export const BUILD = 'mnemon-sync-2026-11-11.5'
+export const BUILD = 'mnemon-sync-2026-12-13.1'
 
 export const name = 'dsh-mnemon-sync'
 // `connection` gates every HTTP route below. `mnemonMemory` stays optional on
 // purpose: the plugin still backs up on a profile where dsh-mnemon is absent
 // or too old to accept Sources, it just cannot offer its page there.
 export const inject = ['webServer', 'connection']
+
+/**
+ * The HTTP status the Host's connection service assigns this request, or
+ * `undefined` when the request is admitted.
+ *
+ * Two generations of `ctx.connection` answer this question:
+ *
+ * - current Hosts expose `admit(request)`, which returns either the admitted
+ *   Peer or a rejection status (401 unauthenticated, 403 untrusted authority,
+ *   503 authentication unavailable);
+ * - 0.2-era Hosts expose `requestRejection(request)`, which is `admit()`
+ *   unwrapped to the bare status.
+ *
+ * `admit()` is the primitive, so preferring it serves both generations. That
+ * matters because 0.3 removed `requestRejection` — a guard that only knows the
+ * wrapper (and the even older `authorizeIndex`, an index-page authenticator
+ * never needed for API routes) fell through to an empty-bodied 401 on every
+ * request, which the page renders as `读取失败: HTTP 401`.
+ *
+ * A missing connection service rejects rather than falling back to Host/Origin
+ * or loopback checks: an absent guard is not a reason to open the route.
+ */
+export function connectionRejection(connection, req) {
+  if (connection === undefined || connection === null) return 401
+  if (typeof connection.admit === 'function') {
+    const admission = connection.admit({
+      headers: req.headers,
+      method: req.method,
+      url: req.url,
+      socket: req.socket,
+    })
+    if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
+    return typeof admission?.rejection === 'number' ? admission.rejection : 401
+  }
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
+  return 401
+}
 
 /**
  * Expand the one shorthand dsh-mnemon accepts in its own storage settings: a
@@ -279,32 +316,14 @@ export function apply(ctx, config = {}) {
    * Admit only requests the Host's connection service vouches for.
    *
    * These routes read credentials, trigger uploads and can restore files onto
-   * disk, so an unauthenticated local request must never reach them. Follow
-   * the current `requestRejection(req)` contract (undefined = admit, or an
-   * HTTP status); older Hosts exposing only `authorizeIndex` still work.
-   * If neither is available, reject rather than falling back to Host/Origin
-   * or loopback checks — a missing guard is not a reason to open the route.
+   * disk, so an unauthenticated local request must never reach them. The
+   * status comes from `connectionRejection`; a missing guard is not a reason
+   * to open the route, so an unavailable service rejects.
    */
   const rejected = (req, res) => {
-    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
-    if (connection === undefined || connection === null) {
-      res.statusCode = 401
-      res.end()
-      return true
-    }
-    if (typeof connection.requestRejection === 'function') {
-      const rejection = connection.requestRejection(req)
-      if (rejection === undefined) return false
-      res.statusCode = rejection
-      res.end()
-      return true
-    }
-    if (typeof connection.authorizeIndex === 'function') {
-      // `authorizeIndex` answers the response itself when it rejects; its
-      // boolean says which way it went.
-      return connection.authorizeIndex(req, res) === false
-    }
-    res.statusCode = 401
+    const status = connectionRejection(typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
+    if (status === undefined) return false
+    res.statusCode = status
     res.end()
     return true
   }
