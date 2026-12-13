@@ -951,24 +951,25 @@ test('the pool endpoints sit behind the one auth gate', () => {
   // The gate sits at the MOUNT, not inside `handle()`: a request that fails it
   // never reaches routing, so a new endpoint cannot forget to call it. An
   // endpoint mounted on its own route would bypass it.
-  assert.match(host, /handler: \(req, res\) => \{\s*\n\s*if \(rejected\(req, res\)\) return/,
+  assert.match(host, /handler: \(req, res, peer\) => \{\s*\n\s*if \(rejected\(req, res, peer\)\) return/,
     'the HTTP mount must reject before dispatch')
   // FAIL-CLOSED. A missing Host service is not permission to serve: the old
   // gate was passed as `undefined` in that case and the guard inside `handle()`
   // skipped itself, admitting the request. These routes read credentials and
   // reset the model key, so "no guard available" must mean 401.
   assert.ok(!/checkAuth/.test(host), 'the optional-gate plumbing came back')
-  assert.match(host, /const rejected = \(req, res\) => \{/, 'the gate builder moved; re-anchor this nail')
-  const gate = /const rejected = \(req, res\) => \{[\s\S]{0,1200}?\n  \}/.exec(host)
+  assert.match(host, /const rejected = \(req, res, peer\) => \{/, 'the gate builder moved; re-anchor this nail')
+  const gate = /const rejected = \(req, res, peer\) => \{[\s\S]{0,1200}?\n  \}/.exec(host)
   assert.ok(gate !== null, 'the gate body moved; re-anchor this nail')
-  // The decision itself moved into `connectionRejection`, which knows both Host
-  // generations: `admit()` (current) and `requestRejection()` (0.2-era). The
-  // behaviour — fail closed, 401/403/503 passthrough — is covered by
+  // The decision itself moved into `admissionStatus`, which knows both Host
+  // generations: the admitted Peer a current Host passes in, and the
+  // `requestRejection()`/`admit()` pair older Hosts expose. The behaviour —
+  // stand down on a Peer, fail closed, 401/403/503 passthrough — is covered by
   // host-compat.test.mjs; this nail only keeps the gate delegating to it
   // instead of re-growing a second, host-version-specific copy.
-  assert.match(gate[0], /connectionRejection\(/, 'the gate must delegate to the shared admission helper')
-  assert.ok(!/requestRejection|authorizeIndex/.test(gate[0]),
-    'the gate re-grew a host-version-specific hook; keep it in connectionRejection')
+  assert.match(gate[0], /admissionStatus\(/, 'the gate must delegate to the shared admission helper')
+  assert.ok(!/requestRejection|authorizeIndex|admit\(/.test(gate[0]),
+    'the gate re-grew a host-version-specific hook; keep it in admissionStatus')
   for (const route of [
     "sub === '/accounts' && method === 'GET'",
     "sub === '/accounts' && method === 'POST'",

@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- **Security**: All HTTP endpoints now go through Host authentication
-  (`connection.admit`, with the 0.2-era `connection.requestRejection` as the
-  fallback). Previously, when Host authentication was unavailable, requests
-  were admitted and could reach endpoints that read credentials and reset the
-  model key. If the service is missing or exposes no usable hook, requests are
-  rejected with 401 instead of falling back to Host/Origin or loopback checks.
-  Newer Hosts removed `requestRejection`; a guard that only knew it answered
-  every request with an empty-bodied 401, so the admission decision now prefers
-  `admit()`.
+- **Security**: All HTTP endpoints now go through Host authentication. Current
+  Hosts authenticate every named route before the handler and pass the admitted
+  Peer in, so the gate stands down there; 0.2-era Hosts, whose routes carry no
+  policy, are asked through `connection.requestRejection` (falling back to the
+  `connection.admit` primitive). Previously, when Host authentication was
+  unavailable, requests were admitted and could reach endpoints that read
+  credentials and reset the model key. If the service is missing or exposes no
+  usable hook, requests are rejected with 401 instead of falling back to
+  Host/Origin or loopback checks, and a guard that throws also rejects rather
+  than escaping as the Host's empty-bodied 400.
 - New plugin: connect AgentScope Platform to DSH.
   - **Account pool.** Keep several platform accounts side by side. The account
     marked *Current* pays for new requests; the row carrying it is highlighted,

@@ -1,15 +1,21 @@
 /**
  * Host-compatibility regression for the HTTP guard.
  *
- * 0.3 exposes `admit()` and removed `requestRejection` / `authorizeIndex`; a
- * guard that only knew the removed names answered every request on this
- * plugin's prefix with an empty-bodied 401. The fakes below are the shapes the
- * two Host generations actually expose, so this runs without a Host installed.
+ * A current Host authenticates every named route before the handler (`auth`
+ * defaults to `required`) and passes the admitted Peer in. Re-admitting the
+ * same request by hand is not just redundant: on 0.3 `connection.admit()` reads
+ * `connection.authentication`, and Cordis refuses a nested service the calling
+ * fiber never injected. That throw escaped the handler and the Host answered an
+ * empty-bodied 400. The guard therefore stands down when a Peer is supplied and
+ * fails closed instead of throwing.
+ *
+ * The fakes below are the shapes the two Host generations actually expose, so
+ * this runs without a Host installed.
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { connectionRejection } from '../index.js'
+import { admissionStatus } from '../index.js'
 
 const request = {
   headers: { cookie: 'dsh=browser-session' },
@@ -18,7 +24,50 @@ const request = {
   socket: { destroyed: false },
 }
 
-test('a Host exposing only admit() is asked, and its rejection is used', () => {
+/** A connection that explodes on any read — the 0.3 `admit()` landmine. */
+function throwingConnection() {
+  return {
+    admit() {
+      throw new Error('cannot get property "connection.authentication" without inject')
+    },
+  }
+}
+
+test('an admitted Peer from the Host is the whole answer', () => {
+  const connection = new Proxy({}, {
+    get() {
+      throw new Error('the guard must not touch connection when the Host admitted the request')
+    },
+  })
+  assert.equal(admissionStatus({ id: 'peer-1' }, connection, request), undefined)
+})
+
+test('a guard that throws rejects instead of escaping as a 400', () => {
+  assert.equal(admissionStatus(undefined, throwingConnection(), request), 401)
+})
+
+test('a 0.2-era Host is asked through requestRejection()', () => {
+  assert.equal(admissionStatus(undefined, { requestRejection: () => undefined }, request), undefined)
+  assert.equal(admissionStatus(undefined, { requestRejection: () => 403 }, request), 403)
+})
+
+test('requestRejection() is preferred over the admit() primitive it wraps', () => {
+  const calls = []
+  const connection = {
+    requestRejection: () => {
+      calls.push('requestRejection')
+      return undefined
+    },
+    admit: () => {
+      calls.push('admit')
+      return { rejection: 401 }
+    },
+  }
+  assert.equal(admissionStatus(undefined, connection, request), undefined)
+  assert.deepEqual(calls, ['requestRejection'])
+})
+
+test('admit() is used when a Host exposes only the primitive', () => {
   const seen = []
   const connection = {
     admit: (received) => {
@@ -26,39 +75,14 @@ test('a Host exposing only admit() is asked, and its rejection is used', () => {
       return { rejection: 401 }
     },
   }
-  assert.equal(connectionRejection(connection, request), 401)
+  assert.equal(admissionStatus(undefined, connection, request), 401)
   assert.deepEqual(seen, [request])
-  assert.equal(connectionRejection({ admit: () => ({ rejection: 403 }) }, request), 403)
-  assert.equal(connectionRejection({ admit: () => ({ rejection: 503 }) }, request), 503)
-})
-
-test('an admitted request passes through', () => {
-  assert.equal(connectionRejection({ admit: () => ({ peer: { id: 'peer-1' } }) }, request), undefined)
-})
-
-test('admit() wins over the requestRejection() wrapper it replaced', () => {
-  const calls = []
-  const connection = {
-    admit: () => {
-      calls.push('admit')
-      return { rejection: 401 }
-    },
-    requestRejection: () => {
-      calls.push('requestRejection')
-      return undefined
-    },
-  }
-  assert.equal(connectionRejection(connection, request), 401)
-  assert.deepEqual(calls, ['admit'])
-})
-
-test('a 0.2-era Host exposing only requestRejection() still works', () => {
-  assert.equal(connectionRejection({ requestRejection: () => undefined }, request), undefined)
-  assert.equal(connectionRejection({ requestRejection: () => 403 }, request), 403)
+  assert.equal(admissionStatus(undefined, { admit: () => ({ peer: { id: 'p' } }) }, request), undefined)
+  assert.equal(admissionStatus(undefined, { admit: () => ({ rejection: 503 }) }, request), 503)
 })
 
 test('a missing connection service rejects instead of opening the route', () => {
-  assert.equal(connectionRejection(undefined, request), 401)
-  assert.equal(connectionRejection(null, request), 401)
-  assert.equal(connectionRejection({}, request), 401)
+  assert.equal(admissionStatus(undefined, undefined, request), 401)
+  assert.equal(admissionStatus(undefined, null, request), 401)
+  assert.equal(admissionStatus(undefined, {}, request), 401)
 })

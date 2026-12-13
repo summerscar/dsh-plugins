@@ -1,18 +1,22 @@
 /**
  * Host-compatibility regressions for the two contracts a newer Host changed.
  *
- * 1. The HTTP guard. 0.3 exposes `admit()` and removed `requestRejection` /
- *    `authorizeIndex`. A guard that only knew the removed names answered every
- *    request with an empty-bodied 401, which the page renders as
- *    `读取失败: HTTP 401` — the whole sync tab was unreachable.
+ * 1. The HTTP guard. A current Host authenticates every named route before the
+ *    handler (`auth` defaults to `required`) and passes the admitted Peer in.
+ *    Hand-admitting the same request again is not just redundant: on 0.3
+ *    `connection.admit()` reads `connection.authentication`, and Cordis refuses
+ *    a nested service the calling fiber never injected. The throw escaped the
+ *    handler and the Host answered an empty-bodied 400 (`读取失败: HTTP 400`),
+ *    so the guard must (a) stand down when the Host already admitted the
+ *    request and (b) fail closed instead of throwing.
  * 2. The client dependency. Only `dsh.client.external` takes part in the
  *    module-graph sort; `dsh.client.inject` is matched verbatim against bare
  *    row ids. Declaring `dsh-mnemon/client` under `inject` therefore never
  *    ordered that module before this entry, and the runtime `require` missed
  *    the module table ("this page's plugin did not finish syncing").
  *
- * The fake connections below are the shapes the two Host generations actually
- * expose, so this runs without a Host installed.
+ * The fakes below are the shapes the two Host generations actually expose, so
+ * this runs without a Host installed.
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -20,7 +24,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
-import { connectionRejection } from '../index.js'
+import { admissionStatus } from '../index.js'
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const manifest = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))
@@ -31,7 +35,52 @@ const request = {
   socket: { destroyed: false },
 }
 
-test('a Host exposing only admit() is asked, and its rejection is used', () => {
+/** A connection that explodes on any read — the 0.3 `admit()` landmine. */
+function throwingConnection() {
+  return {
+    admit() {
+      throw new Error('cannot get property "connection.authentication" without inject')
+    },
+  }
+}
+
+test('an admitted Peer from the Host is the whole answer', () => {
+  // The route was authenticated before the handler; nothing may be re-checked,
+  // and the connection service must not even be read.
+  const connection = new Proxy({}, {
+    get() {
+      throw new Error('the guard must not touch connection when the Host admitted the request')
+    },
+  })
+  assert.equal(admissionStatus({ id: 'peer-1' }, connection, request), undefined)
+})
+
+test('a guard that throws rejects instead of escaping as a 400', () => {
+  assert.equal(admissionStatus(undefined, throwingConnection(), request), 401)
+})
+
+test('a 0.2-era Host is asked through requestRejection()', () => {
+  assert.equal(admissionStatus(undefined, { requestRejection: () => undefined }, request), undefined)
+  assert.equal(admissionStatus(undefined, { requestRejection: () => 403 }, request), 403)
+})
+
+test('requestRejection() is preferred over the admit() primitive it wraps', () => {
+  const calls = []
+  const connection = {
+    requestRejection: () => {
+      calls.push('requestRejection')
+      return undefined
+    },
+    admit: () => {
+      calls.push('admit')
+      return { rejection: 401 }
+    },
+  }
+  assert.equal(admissionStatus(undefined, connection, request), undefined)
+  assert.deepEqual(calls, ['requestRejection'])
+})
+
+test('admit() is used when a Host exposes only the primitive', () => {
   const seen = []
   const connection = {
     admit: (received) => {
@@ -39,41 +88,16 @@ test('a Host exposing only admit() is asked, and its rejection is used', () => {
       return { rejection: 401 }
     },
   }
-  assert.equal(connectionRejection(connection, request), 401)
-  assert.deepEqual(seen, [request], 'admit() receives the request facts, not a bare req')
-  assert.equal(connectionRejection({ admit: () => ({ rejection: 403 }) }, request), 403)
-  assert.equal(connectionRejection({ admit: () => ({ rejection: 503 }) }, request), 503)
-})
-
-test('an admitted request passes through', () => {
-  assert.equal(connectionRejection({ admit: () => ({ peer: { id: 'peer-1' } }) }, request), undefined)
-})
-
-test('admit() wins over the requestRejection() wrapper it replaced', () => {
-  const calls = []
-  const connection = {
-    admit: () => {
-      calls.push('admit')
-      return { rejection: 401 }
-    },
-    requestRejection: () => {
-      calls.push('requestRejection')
-      return undefined
-    },
-  }
-  assert.equal(connectionRejection(connection, request), 401)
-  assert.deepEqual(calls, ['admit'])
-})
-
-test('a 0.2-era Host exposing only requestRejection() still works', () => {
-  assert.equal(connectionRejection({ requestRejection: () => undefined }, request), undefined)
-  assert.equal(connectionRejection({ requestRejection: () => 403 }, request), 403)
+  assert.equal(admissionStatus(undefined, connection, request), 401)
+  assert.deepEqual(seen, [request], 'admit() receives the request facts')
+  assert.equal(admissionStatus(undefined, { admit: () => ({ peer: { id: 'p' } }) }, request), undefined)
+  assert.equal(admissionStatus(undefined, { admit: () => ({ rejection: 503 }) }, request), 503)
 })
 
 test('a missing connection service rejects instead of opening the route', () => {
-  assert.equal(connectionRejection(undefined, request), 401)
-  assert.equal(connectionRejection(null, request), 401)
-  assert.equal(connectionRejection({}, request), 401)
+  assert.equal(admissionStatus(undefined, undefined, request), 401)
+  assert.equal(admissionStatus(undefined, null, request), 401)
+  assert.equal(admissionStatus(undefined, {}, request), 401)
 })
 
 test('the dsh-mnemon client dependency is declared where the graph sorts it', () => {

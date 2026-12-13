@@ -55,7 +55,7 @@ const ARCHIVE_PREFIX = 'mnemon-sync-'
  * Read it from `GET /api/mnemon-sync/status` (`build`), or grep the response
  * before trusting any conclusion about whether a change took effect.
  */
-export const BUILD = 'mnemon-sync-2026-12-13.1'
+export const BUILD = 'mnemon-sync-2026-12-13.2'
 
 export const name = 'dsh-mnemon-sync'
 // `connection` gates every HTTP route below. `mnemonMemory` stays optional on
@@ -64,28 +64,49 @@ export const name = 'dsh-mnemon-sync'
 export const inject = ['webServer', 'connection']
 
 /**
- * The HTTP status the Host's connection service assigns this request, or
- * `undefined` when the request is admitted.
+ * The HTTP status that refuses this request, or `undefined` when it may pass.
  *
- * Two generations of `ctx.connection` answer this question:
+ * Two Host generations answer this differently, and neither is allowed to throw
+ * out of a route handler: a throw becomes an empty-bodied 400 (the Host's
+ * dispatch catch), which a page can only report as `读取失败: HTTP 400`.
  *
- * - current Hosts expose `admit(request)`, which returns either the admitted
- *   Peer or a rejection status (401 unauthenticated, 403 untrusted authority,
- *   503 authentication unavailable);
- * - 0.2-era Hosts expose `requestRejection(request)`, which is `admit()`
- *   unwrapped to the bare status.
+ * - Current Hosts authenticate every named route *before* the handler — `auth`
+ *   defaults to `required` — and hand the admitted Peer in as the handler's
+ *   third argument. That Peer is the whole answer: nothing is left to check.
+ * - 0.2-era Hosts pass no Peer and carry no route policy, so the request has to
+ *   be admitted by hand through `connection.requestRejection()` (or `admit()`,
+ *   which it wraps).
  *
- * `admit()` is the primitive, so preferring it serves both generations. That
- * matters because 0.3 removed `requestRejection` — a guard that only knows the
- * wrapper (and the even older `authorizeIndex`, an index-page authenticator
- * never needed for API routes) fell through to an empty-bodied 401 on every
- * request, which the page renders as `读取失败: HTTP 401`.
- *
- * A missing connection service rejects rather than falling back to Host/Origin
- * or loopback checks: an absent guard is not a reason to open the route.
+ * `admit()` cannot simply be called on a current Host: it reads
+ * `connection.authentication`, and Cordis refuses a nested service the calling
+ * fiber did not declare in `inject`. Declaring it is not an option either —
+ * older Hosts have no such service, and a required inject would stop this
+ * plugin from ever activating there. So the guard is skipped where the Host has
+ * already done the work, and any failure inside it fails closed.
  */
-export function connectionRejection(connection, req) {
+export function admissionStatus(peer, connection, req) {
+  if (peer !== undefined) return undefined
+  try {
+    return connectionRejection(connection, req)
+  } catch {
+    return 401
+  }
+}
+
+/**
+ * Ask the connection service about a request from a Host that did not
+ * authenticate the route itself.
+ *
+ * `requestRejection(request)` is preferred: it is the 0.2-era contract and it
+ * only touches plain fields. `admit(request)` is the primitive underneath it,
+ * for a Host that dropped the wrapper; on a current Host it throws unless the
+ * caller injects `connection.authentication`, which `admissionStatus` absorbs.
+ * A missing service rejects — an absent guard is not a reason to open the
+ * route.
+ */
+function connectionRejection(connection, req) {
   if (connection === undefined || connection === null) return 401
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
   if (typeof connection.admit === 'function') {
     const admission = connection.admit({
       headers: req.headers,
@@ -96,7 +117,6 @@ export function connectionRejection(connection, req) {
     if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
     return typeof admission?.rejection === 'number' ? admission.rejection : 401
   }
-  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
   return 401
 }
 
@@ -320,8 +340,8 @@ export function apply(ctx, config = {}) {
    * status comes from `connectionRejection`; a missing guard is not a reason
    * to open the route, so an unavailable service rejects.
    */
-  const rejected = (req, res) => {
-    const status = connectionRejection(typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
+  const rejected = (req, res, peer) => {
+    const status = admissionStatus(peer, typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
     if (status === undefined) return false
     res.statusCode = status
     res.end()
@@ -331,8 +351,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => {
-      if (rejected(req, res)) return
+    handler: (req, res, peer) => {
+      if (rejected(req, res, peer)) return
       void handle(req, res).catch((error) => {
         sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
       })

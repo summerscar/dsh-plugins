@@ -63,29 +63,45 @@ export {
 } from './github-api.js'
 
 /** Which build of this module is loaded. Bump on every host-side change. */
-export const BUILD = 'factory-2026-12-13.1'
+export const BUILD = 'factory-2026-12-13.2'
 
 export const name = 'dsh-factory'
 
 export const inject = ['webServer', 'connection']
 
 /**
- * The HTTP status the host's connection service assigns this request, or
- * `undefined` when the request is admitted.
+ * The HTTP status that refuses this request, or `undefined` when it may pass.
  *
- * `admit(request)` is the primitive: it answers the admitted Peer or a
- * rejection status (401 unauthenticated, 403 untrusted authority, 503
- * authentication unavailable). 0.2-era hosts exposed `requestRejection()` —
- * the same answer unwrapped to a bare status — and current hosts removed it,
- * so preferring `admit` serves both. A guard that only knew the wrapper (or
- * the older `authorizeIndex` index-page authenticator) rejected every request
- * on a current host with an empty-bodied 401.
+ * Two host generations answer this differently, and neither is allowed to throw
+ * out of a route handler: a throw becomes an empty-bodied 400 (the host's
+ * dispatch catch), which the UI can only report as `HTTP 400`.
  *
- * A missing connection service rejects: an absent guard is not a reason to
- * open the route.
+ * - Current hosts authenticate every named route *before* the handler — `auth`
+ *   defaults to `required` — and hand the admitted Peer in as the handler's
+ *   third argument. That Peer is the whole answer.
+ * - 0.2-era hosts pass no Peer and carry no route policy, so the request is
+ *   admitted by hand through `connection.requestRejection()` (or `admit()`,
+ *   which it wraps).
+ *
+ * `admit()` cannot simply be called on a current host: it reads
+ * `connection.authentication`, and Cordis refuses a nested service the calling
+ * fiber did not declare in `inject`. Declaring it would stop this plugin from
+ * activating on older hosts, which have no such service, so the guard is
+ * skipped where the host has already done the work and fails closed elsewhere.
  */
-export function connectionRejection(connection, req) {
+export function admissionStatus(peer, connection, req) {
+  if (peer !== undefined) return undefined
+  try {
+    return connectionRejection(connection, req)
+  } catch {
+    return 401
+  }
+}
+
+/** Ask the connection service about a request the host did not authenticate. */
+function connectionRejection(connection, req) {
   if (connection === undefined || connection === null) return 401
+  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
   if (typeof connection.admit === 'function') {
     const admission = connection.admit({
       headers: req.headers,
@@ -96,7 +112,6 @@ export function connectionRejection(connection, req) {
     if (admission !== null && typeof admission === 'object' && 'peer' in admission) return undefined
     return typeof admission?.rejection === 'number' ? admission.rejection : 401
   }
-  if (typeof connection.requestRejection === 'function') return connection.requestRejection(req)
   return 401
 }
 
@@ -270,8 +285,8 @@ export function apply(ctx, config = {}) {
   // Admit only requests the host's connection service vouches for — these routes
   // read and write project/card state, so an unauthenticated local request must
   // never reach them. Mirrors dsh-mnemon-sync's guard: a missing guard rejects.
-  const rejected = (req, res) => {
-    const status = connectionRejection(typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
+  const rejected = (req, res, peer) => {
+    const status = admissionStatus(peer, typeof ctx.get === 'function' ? ctx.get('connection') : undefined, req)
     if (status === undefined) return false
     sendJson(res, status, { error: 'request rejected by host policy' })
     return true
@@ -280,8 +295,8 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: '/api/dsh-factory',
-    handler: (req, res) => {
-      if (rejected(req, res)) return
+    handler: (req, res, peer) => {
+      if (rejected(req, res, peer)) return
       void handle(req, res).catch((error) => {
         const message = error instanceof Error ? error.message : String(error)
         const status = error instanceof SyntaxError ? 400 : 500
