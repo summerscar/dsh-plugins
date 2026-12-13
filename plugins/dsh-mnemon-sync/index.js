@@ -55,7 +55,7 @@ const ARCHIVE_PREFIX = 'mnemon-sync-'
  * Read it from `GET /api/mnemon-sync/status` (`build`), or grep the response
  * before trusting any conclusion about whether a change took effect.
  */
-export const BUILD = 'mnemon-sync-2026-11-11.5'
+export const BUILD = 'mnemon-sync-2026-12-13.6'
 
 export const name = 'dsh-mnemon-sync'
 // `connection` gates every HTTP route below. `mnemonMemory` stays optional on
@@ -276,16 +276,30 @@ export function apply(ctx, config = {}) {
   // only way its tab can highlight independently.
 
   /**
-   * Admit only requests the Host's connection service vouches for.
+   * Admit only requests the Host vouches for.
    *
    * These routes read credentials, trigger uploads and can restore files onto
-   * disk, so an unauthenticated local request must never reach them. Follow
-   * the current `requestRejection(req)` contract (undefined = admit, or an
-   * HTTP status); older Hosts exposing only `authorizeIndex` still work.
-   * If neither is available, reject rather than falling back to Host/Origin
-   * or loopback checks — a missing guard is not a reason to open the route.
+   * disk, so an unauthenticated local request must never reach them. How a
+   * request is vouched for depends on the Host generation, and the two
+   * contracts have nothing in common:
+   *
+   * - 0.2.x exposes `requestRejection(req)` (undefined = admit, or an HTTP
+   *   status); older builds expose only `authorizeIndex(req, res)`. Those Hosts
+   *   do not authenticate a registered route, so this guard is the only gate
+   *   and answers the rejection itself.
+   * - 0.3.0 and later removed both methods. `webServer.register` now defaults
+   *   the route to `auth: 'required'`, the Host resolves that policy before the
+   *   handler runs and passes the admitted Peer as the last argument, so the
+   *   guard has nothing left to verify. Treating "no legacy method to call" as
+   *   a rejection is what made every request from the sync tab fail with an
+   *   empty-bodied 401 on those Hosts.
+   *
+   * Whenever no admission can be observed at all — no connection service, or a
+   * new-contract Host that somehow ran the handler without a Peer — reject
+   * rather than falling back to Host/Origin or loopback checks: a missing guard
+   * is not a reason to open the route.
    */
-  const rejected = (req, res) => {
+  const rejected = (req, res, peer) => {
     const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
     if (connection === undefined || connection === null) {
       res.statusCode = 401
@@ -304,6 +318,9 @@ export function apply(ctx, config = {}) {
       // boolean says which way it went.
       return connection.authorizeIndex(req, res) === false
     }
+    // New contract: the Peer is the Host's own statement that it admitted this
+    // request for this route. No Peer means no admission happened.
+    if (peer !== undefined) return false
     res.statusCode = 401
     res.end()
     return true
@@ -312,8 +329,12 @@ export function apply(ctx, config = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
-    handler: (req, res) => {
-      if (rejected(req, res)) return
+    // Explicit rather than borrowed from the default, so the plugin keeps
+    // requiring authentication even if a Host ever changes what an omitted
+    // policy means. Hosts without route policies ignore the field.
+    auth: 'required',
+    handler: (req, res, peer) => {
+      if (rejected(req, res, peer)) return
       void handle(req, res).catch((error) => {
         sendJson(res, 500, { error: error instanceof Error ? error.message : String(error) })
       })
