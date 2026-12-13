@@ -1,6 +1,6 @@
 {
   "name": "@summerscar/dsh-connect-agentscope-platform",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "AgentScope Platform for DeepSeek Harness: an optional OpenAI-compatible model provider you switch on when you want it, a pool of platform accounts with manual switching and credit-aware auto-selection, a credit and redeemable-contribution readout under the composer, and a settings panel for the daily check-in, credit balance, contribution grants and a paginated usage-detail query.",
   "type": "module",
   "main": "index.js",
@@ -131,6 +131,6 @@
     }
   },
   "dshRelease": {
-    "contentHash": "598c41b11b29e78b0c343f8ff7c2c2c657e6ab1acd164e46232009914d0f3c97"
+    "contentHash": "714db9a64847f860b4f1c44911fc3d898f16f11d56fd55a594c910b5c9e622a0"
   }
 }
